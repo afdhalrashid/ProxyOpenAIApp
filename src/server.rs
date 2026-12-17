@@ -1,9 +1,10 @@
 //! Local HTTP server exposing the Anthropic Messages API, forwarding to an
 //! OpenAI-compatible chat-completions endpoint.
 
+use std::collections::VecDeque;
 use std::io;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
     body::Body,
@@ -142,11 +143,55 @@ async fn health(State(sh): State<Arc<Shared>>) -> Json<Value> {
     }))
 }
 
+const ACTIVITY_CAP: usize = 200;
+
+static ACTIVITY: OnceLock<Mutex<VecDeque<Value>>> = OnceLock::new();
+
+/// Record request metadata only: no prompts or responses.
+fn record_activity(model: &str, stream: bool, status: u16, started: Instant) {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = json!({
+        "time": time,
+        "model": model,
+        "endpoint": "/v1/messages",
+        "status": status,
+        "duration_ms": started.elapsed().as_millis() as u64,
+        "stream": stream,
+    });
+    let log = ACTIVITY.get_or_init(|| Mutex::new(VecDeque::new()));
+    if let Ok(mut q) = log.lock() {
+        if q.len() == ACTIVITY_CAP {
+            q.pop_front();
+        }
+        q.push_back(entry);
+    }
+}
+
+/// Recent requests, newest first.
+pub fn activity_snapshot() -> Vec<Value> {
+    let log = ACTIVITY.get_or_init(|| Mutex::new(VecDeque::new()));
+    log.lock()
+        .map(|q| q.iter().rev().cloned().collect())
+        .unwrap_or_default()
+}
+
 async fn messages(
     State(sh): State<Arc<Shared>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    let started = Instant::now();
+    let model = body["model"].as_str().unwrap_or("").to_string();
+    let stream = body["stream"].as_bool().unwrap_or(false);
+    let resp = messages_inner(sh, headers, body).await;
+    record_activity(&model, stream, resp.status().as_u16(), started);
+    resp
+}
+
+async fn messages_inner(sh: Arc<Shared>, headers: HeaderMap, body: Value) -> Response {
     if let Err(resp) = check_key(&sh.cfg, &headers) {
         return resp;
     }

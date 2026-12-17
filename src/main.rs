@@ -10,19 +10,22 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS};
 use tao::window::{Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use wry::{WebView, WebViewBuilder};
 
 use config::Config;
+mod probe;
 
 #[derive(Debug)]
 pub enum UserEvent {
     /// JSON message posted from the settings page.
     Ipc(String),
+    /// JavaScript to run in the settings webview (sent from worker threads).
+    Eval(String),
 }
 
 const ID_SHOW: &str = "show";
@@ -67,6 +70,8 @@ struct App {
     port: Option<u16>,
     /// Info or error message shown in window and tray.
     note: Option<String>,
+    /// Lets worker threads push JS back to the webview.
+    proxy: EventLoopProxy<UserEvent>,
 }
 
 impl App {
@@ -202,8 +207,29 @@ impl App {
             Some("save") => self.save(msg["config"].clone()),
             Some("copy") => self.copy_env(),
             Some("open_config") => self.open_config(),
+            Some("test") => self.test_connection(),
+            Some("activity") => {
+                let rows = Value::Array(server::activity_snapshot());
+                let _ = self
+                    .webview
+                    .evaluate_script(&format!("window.renderActivity({rows})"));
+            }
             _ => {}
         }
+    }
+
+    /// Run the connection probe on a worker thread; result comes back as `window.renderTest`.
+    fn test_connection(&mut self) {
+        let cfg = config::load_or_create().unwrap_or_default();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let r = probe::run(&cfg);
+            let js = format!(
+                "window.renderTest({})",
+                json!({"ok": r.ok, "message": r.message})
+            );
+            let _ = proxy.send_event(UserEvent::Eval(js));
+        });
     }
 
     fn status_text(&self) -> String {
@@ -260,10 +286,15 @@ fn main() {
     // Regular app: Dock icon + menu bar item + window.
     event_loop.set_activation_policy(ActivationPolicy::Regular);
     let proxy = event_loop.create_proxy();
+    let eval_proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
         .with_title("ProxyOpenAIApp")
-        .with_inner_size(LogicalSize::new(540.0, 660.0))
+        .with_inner_size(LogicalSize::new(1140.0, 810.0))
+        .with_min_inner_size(LogicalSize::new(820.0, 580.0))
+        .with_title_hidden(true)
+        .with_titlebar_transparent(true)
+        .with_fullsize_content_view(true)
         .build(&event_loop)
         .expect("create window");
 
@@ -302,6 +333,7 @@ fn main() {
         running: None,
         port: None,
         note: None,
+        proxy: eval_proxy,
     };
 
     // Keep the menu alive for the tray's lifetime.
@@ -329,6 +361,9 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Ipc(body)) => app.handle_ipc(&body),
+            Event::UserEvent(UserEvent::Eval(js)) => {
+                let _ = app.webview.evaluate_script(&js);
+            }
             // Closing the window hides it; the app keeps running in Dock + menu bar.
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
