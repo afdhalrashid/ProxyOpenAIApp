@@ -1,0 +1,10 @@
+target/
+build/
+*.app/
+.DS_Store
+
+# Secrets and local config. Never commit.
+.env
+.env.*
+!.env.example
+config.json
