@@ -193,6 +193,12 @@ pub const HTML: &str = r##"<!doctype html>
       </div>
     </div>
     <div class="card">
+      <div class="card-title">Claude settings</div>
+      <div class="btns" style="margin-top:0"><button class="btn" id="restoreBtn">Restore original settings</button></div>
+      <div class="codebox" id="restoreResult" style="display:none; margin-top:12px; white-space:normal"></div>
+    </div>
+
+    <div class="card">
       <div class="card-title">Connection test</div>
       <div class="card-sub">Sends one short request to the middle model (<span class="mono" id="testModel">—</span>) to confirm the API key, base URL, and model name work.</div>
       <div class="btns" style="margin-top:0"><button class="btn" id="testBtn">Test connection</button></div>
@@ -398,6 +404,15 @@ pub const HTML: &str = r##"<!doctype html>
     }
   };
 
+  window.renderRestore = function (msg) {
+    const box = $("restoreResult");
+    box.style.display = "block";
+    box.style.color = msg.startsWith("Restored") ? "var(--success)" : "var(--error)";
+    box.textContent = msg;
+    $("restoreBtn").disabled = false;
+    $("restoreBtn").textContent = "Restore original settings";
+  };
+
   window.renderTest = function (r) {
     const box = $("testResult");
     box.style.display = "block";
@@ -449,6 +464,15 @@ pub const HTML: &str = r##"<!doctype html>
     $("testBtn").disabled = true;
     $("testBtn").textContent = "Testing…";
     send("test");
+  };
+  $("restoreBtn").onclick = () => {
+    const box = $("restoreResult");
+    box.style.display = "block";
+    box.style.color = "var(--muted)";
+    box.textContent = "Restoring…";
+    $("restoreBtn").disabled = true;
+    $("restoreBtn").textContent = "Restoring…";
+    send("restore_claude");
   };
   $("copy").onclick = () => send("copy");
   $("openCfg").onclick = () => send("open_config");

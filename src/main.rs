@@ -18,6 +18,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use wry::{WebView, WebViewBuilder};
 
 use config::Config;
+mod claude_settings;
 mod probe;
 
 #[derive(Debug)]
@@ -108,10 +109,23 @@ impl App {
             }
         };
         let port = cfg.port;
+        let token = if cfg.anthropic_api_key.trim().is_empty() {
+            "dummy".to_string()
+        } else {
+            cfg.anthropic_api_key.trim().to_string()
+        };
         match server::spawn(cfg, listener) {
             Ok(tx) => {
                 self.running = Some(tx);
                 self.port = Some(port);
+                // Point Claude Code at this proxy. Other settings are left alone.
+                match claude_settings::apply(&format!("http://127.0.0.1:{port}"), &token) {
+                    Ok(a) if a.changed => {
+                        self.note = Some(format!("Claude settings updated: {}", a.path.display()))
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.note = Some(format!("Claude settings not updated: {e}")),
+                }
             }
             Err(e) => self.note = Some(format!("Error: {e}")),
         }
@@ -208,6 +222,8 @@ impl App {
             Some("copy") => self.copy_env(),
             Some("open_config") => self.open_config(),
             Some("test") => self.test_connection(),
+            Some("restore_claude") => self.restore_claude_settings(),
+
             Some("activity") => {
                 let rows = Value::Array(server::activity_snapshot());
                 let _ = self
@@ -219,6 +235,15 @@ impl App {
     }
 
     /// Run the connection probe on a worker thread; result comes back as `window.renderTest`.
+    fn restore_claude_settings(&mut self) {
+        match claude_settings::restore() {
+            Ok(a) if a.changed => self.note = Some(format!("Removed proxy keys from {}", a.path.display())),
+            Ok(a) => self.note = Some(format!("Nothing to restore in {}", a.path.display())),
+            Err(e) => self.note = Some(format!("Restore failed: {e}")),
+        }
+        self.refresh(false);
+    }
+
     fn test_connection(&mut self) {
         let cfg = config::load_or_create().unwrap_or_default();
         let proxy = self.proxy.clone();
@@ -369,6 +394,11 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => app.window.set_visible(false),
+            // Dock icon clicked while the window is hidden: bring it back.
+            Event::Reopen { .. } => {
+                app.window.set_visible(true);
+                app.window.set_focus();
+            }
             _ => {}
         }
 
